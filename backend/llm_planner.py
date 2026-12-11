@@ -10,8 +10,10 @@ import json
 import os
 import re
 import shutil
+import socket
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Optional
 
@@ -52,8 +54,12 @@ def detect_ollama(host: Optional[str] = None) -> dict[str, Any]:
     models: list[str] = []
     err: Optional[str] = None
     try:
+        parsed = urllib.parse.urlparse(base)
+        if parsed.hostname and parsed.port:
+            with socket.create_connection((parsed.hostname, parsed.port), timeout=0.35):
+                pass
         req = urllib.request.Request(f"{base}/api/tags", method="GET")
-        with urllib.request.urlopen(req, timeout=3.0) as resp:
+        with urllib.request.urlopen(req, timeout=2.0) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
             models = [m["name"] for m in (data.get("models") or []) if m.get("name")]
             running = True

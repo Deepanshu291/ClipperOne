@@ -502,8 +502,9 @@ def render_clip(
 
     if sw:
         if opts.get("fit") == "blur":
+            bw, bh = Wd // 4, Ht // 4
             vid = (
-                f"[0:v]fps=30,split=2[a][b];[a]scale={Wd}:{Ht}:force_original_aspect_ratio=increase,crop={Wd}:{Ht},boxblur=40:6[bg];"
+                f"[0:v]fps=30,split=2[a][b];[a]scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},boxblur=10:3,scale={Wd}:{Ht}:flags=bilinear[bg];"
                 f"[b]scale={Wd}:{Ht}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1[s];"
             )
         else:
@@ -550,17 +551,22 @@ def render_clip(
     nvenc_args = ["-c:v", "h264_nvenc", "-preset", "p2" if fast else "p5", "-rc", "vbr", "-cq", "22" if fast else "19"]
     x264_args = ["-c:v", "libx264", "-preset", "veryfast" if fast else "medium", "-crf", "21" if fast else "18"]
     if rdev == "gpu":
-        attempts = [("h264_nvenc", nvenc_args)]
+        attempts = [("h264_nvenc", nvenc_args, True), ("h264_nvenc", nvenc_args, False)]
     elif rdev == "cpu":
-        attempts = [("libx264", x264_args)]
+        attempts = [("libx264", x264_args, False)]
     else:
-        attempts = [("h264_nvenc", nvenc_args), ("libx264", x264_args)] if has_nvenc() else [("libx264", x264_args)]
+        attempts = (
+            [("h264_nvenc", nvenc_args, True), ("h264_nvenc", nvenc_args, False), ("libx264", x264_args, False)]
+            if has_nvenc()
+            else [("libx264", x264_args, False)]
+        )
 
     encoder_used = "libx264"
     last_err = ""
-    for enc_name, v_args in attempts:
+    for enc_name, v_args, use_hwdec in attempts:
+        run_inp = (["-hwaccel", "cuda"] + inp) if (use_hwdec and sw) else inp
         r = subprocess.run(
-            ["ffmpeg", "-v", "error", "-y"] + inp + [
+            ["ffmpeg", "-v", "error", "-y"] + run_inp + [
                 "-filter_complex", fc, "-map", "[v]", "-map", "[a]",
                 *v_args, "-pix_fmt", "yuv420p",
                 "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-movflags", "+faststart", "-t", f"{dur:.3f}", out,
