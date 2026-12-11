@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { Check, Copy, Download, ExternalLink, Maximize2, RotateCcw } from "lucide-react";
+import { Check, Copy, Download, ExternalLink, Maximize2, RotateCcw, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -12,12 +12,22 @@ interface RenderedClipsCardProps {
   jobId: string;
   clips: RenderedClip[];
   onRerenderOne: (clipN: number) => Promise<void>;
+  onDeleteOne: (clipN: number) => Promise<void>;
+  onDeleteAll: () => Promise<void>;
 }
 
-export function RenderedClipsCard({ jobId, clips, onRerenderOne }: RenderedClipsCardProps) {
+export function RenderedClipsCard({
+  jobId,
+  clips,
+  onRerenderOne,
+  onDeleteOne,
+  onDeleteAll,
+}: RenderedClipsCardProps) {
   const [sheetPreview, setSheetPreview] = useState<RenderedClip | null>(null);
   const [copiedN, setCopiedN] = useState<number | null>(null);
   const [rerenderingN, setRerenderingN] = useState<number | null>(null);
+  const [deletingN, setDeletingN] = useState<number | null>(null);
+  const [deletingAll, setDeletingAll] = useState(false);
 
   function copySocial(item: RenderedClip) {
     const text = `${item.caption}\n\n${(item.hashtags || []).join(" ")}`.trim();
@@ -35,9 +45,27 @@ export function RenderedClipsCard({ jobId, clips, onRerenderOne }: RenderedClips
     }
   }
 
+  async function handleDeleteOne(n: number) {
+    setDeletingN(n);
+    try {
+      await onDeleteOne(n);
+    } finally {
+      setDeletingN(null);
+    }
+  }
+
+  async function handleDeleteAll() {
+    setDeletingAll(true);
+    try {
+      await onDeleteAll();
+    } finally {
+      setDeletingAll(false);
+    }
+  }
+
   return (
     <Card>
-      <CardHeader>
+      <CardHeader className="flex flex-row items-start justify-between gap-4">
         <div className="flex items-center gap-2">
           <span className="h-6 w-6 rounded-full bg-emerald-500/20 text-emerald-300 text-xs font-bold flex items-center justify-center">
             4
@@ -49,6 +77,18 @@ export function RenderedClipsCard({ jobId, clips, onRerenderOne }: RenderedClips
             </CardDescription>
           </div>
         </div>
+        {clips.length > 0 && (
+          <Button
+            type="button"
+            size="sm"
+            variant="destructive"
+            disabled={deletingAll}
+            onClick={handleDeleteAll}
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            {deletingAll ? "Clearing..." : "Clear All Clips"}
+          </Button>
+        )}
       </CardHeader>
       <CardContent className="space-y-4">
         {clips.map((item) => {
@@ -77,11 +117,21 @@ export function RenderedClipsCard({ jobId, clips, onRerenderOne }: RenderedClips
                     type="button"
                     size="sm"
                     variant="secondary"
-                    disabled={rerenderingN === item.n}
+                    disabled={rerenderingN === item.n || deletingN === item.n}
                     onClick={() => handleRerender(item.n)}
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
                     {rerenderingN === item.n ? "..." : "Re-render"}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="destructive"
+                    title="Delete generated clip"
+                    disabled={deletingN === item.n || rerenderingN === item.n}
+                    onClick={() => handleDeleteOne(item.n)}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
                   </Button>
                 </div>
               </div>

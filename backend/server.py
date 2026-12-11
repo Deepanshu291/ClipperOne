@@ -1168,6 +1168,82 @@ async def trigger_render(job_id: str, request: Request) -> dict[str, Any]:
     return {"job_id": job_id, "status": "rendering"}
 
 
+def _remove_clip_files(rc: dict[str, Any], out_dir: Path) -> None:
+    """Delete rendered MP4 and contact sheet files for a clip entry if they exist."""
+    fp = rc.get("file_path")
+    candidates: list[Path] = []
+    if fp:
+        p = Path(fp)
+        candidates.append(p)
+        candidates.append(Path(str(p) + ".sheet.jpg"))
+    for key in ("file_url", "sheet_url"):
+        url = rc.get(key) or ""
+        if "/files/" in url:
+            candidates.append(out_dir / url.split("/files/", 1)[1])
+    for cand in candidates:
+        try:
+            resolved = cand.resolve()
+            if out_dir.resolve() in resolved.parents and resolved.exists():
+                resolved.unlink()
+        except Exception:
+            pass
+
+
+@app.delete("/jobs/{job_id}/clips")
+def delete_all_rendered_clips(job_id: str) -> dict[str, Any]:
+    """Delete all previously generated/rendered clips for a job while keeping source, transcript, and plan."""
+    st = _get_job_state(job_id)
+    if not st:
+        raise HTTPException(status_code=404, detail="Job not found")
+    out_dir = WORK_ROOT / job_id / "out"
+    old_clips = st.get("rendered_clips") or []
+    for rc in old_clips:
+        _remove_clip_files(rc, out_dir)
+    next_status = "planned" if st.get("plan") else "ready"
+    if st.get("status") in {"done", "error"}:
+        _update_job(
+            job_id,
+            status=next_status,
+            rendered_clips=[],
+            stage_detail=f"Removed {len(old_clips)} rendered clip(s).",
+        )
+    else:
+        _update_job(
+            job_id,
+            rendered_clips=[],
+            stage_detail=f"Removed {len(old_clips)} rendered clip(s).",
+        )
+    return {"job_id": job_id, "deleted_count": len(old_clips), "rendered_clips": []}
+
+
+@app.delete("/jobs/{job_id}/clips/{clip_n}")
+def delete_rendered_clip(job_id: str, clip_n: int) -> dict[str, Any]:
+    """Delete a single previously generated/rendered clip by clip number."""
+    st = _get_job_state(job_id)
+    if not st:
+        raise HTTPException(status_code=404, detail="Job not found")
+    out_dir = WORK_ROOT / job_id / "out"
+    old_clips = st.get("rendered_clips") or []
+    kept: list[dict[str, Any]] = []
+    removed = 0
+    for rc in old_clips:
+        if int(rc.get("n", -1)) == clip_n:
+            _remove_clip_files(rc, out_dir)
+            removed += 1
+        else:
+            kept.append(rc)
+    if removed == 0:
+        raise HTTPException(status_code=404, detail=f"Rendered clip #{clip_n} not found")
+    kwargs: dict[str, Any] = {
+        "rendered_clips": kept,
+        "stage_detail": f"Removed rendered clip #{clip_n}.",
+    }
+    if not kept and st.get("status") == "done":
+        kwargs["status"] = "planned" if st.get("plan") else "ready"
+    _update_job(job_id, **kwargs)
+    return {"job_id": job_id, "deleted_clip": clip_n, "rendered_clips": kept}
+
+
 @app.get("/jobs/{job_id}/files/{filename:path}")
 def get_output_file(job_id: str, filename: str) -> FileResponse:
     out_dir = (WORK_ROOT / job_id / "out").resolve()

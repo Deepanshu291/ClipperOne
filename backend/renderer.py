@@ -532,9 +532,9 @@ def render_clip(
 
     if sw:
         if opts.get("fit") == "blur":
-            bw, bh = Wd // 4, Ht // 4
+            bw, bh = (Wd // 4) // 2 * 2, (Ht // 4) // 2 * 2
             vid = (
-                f"[0:v]fps=30,split=2[a][b];[a]scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},boxblur=10:3,scale={Wd}:{Ht}:flags=bilinear[bg];"
+                f"[0:v]fps=30,format=yuv420p,split=2[a][b];[a]scale={bw}:{bh}:force_original_aspect_ratio=increase,crop={bw}:{bh},boxblur=10:3,scale={Wd}:{Ht}:flags=bilinear[bg];"
                 f"[b]scale={Wd}:{Ht}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,setsar=1[s];"
             )
         else:

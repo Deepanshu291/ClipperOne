@@ -258,6 +258,26 @@ export function StudioShell({
     await fetchAndPollJob(activeJob.job_id);
   }
 
+  async function handleDeleteRenderedClip(clipN: number) {
+    if (!activeJob) return;
+    const res = await fetch(
+      `/api/jobs/${encodeURIComponent(activeJob.job_id)}/clips/${encodeURIComponent(String(clipN))}`,
+      { method: "DELETE" }
+    );
+    if (!res.ok) return;
+    await fetchAndPollJob(activeJob.job_id);
+  }
+
+  async function handleDeleteAllRenderedClips() {
+    if (!activeJob) return;
+    const res = await fetch(
+      `/api/jobs/${encodeURIComponent(activeJob.job_id)}/clips`,
+      { method: "DELETE" }
+    );
+    if (!res.ok) return;
+    await fetchAndPollJob(activeJob.job_id);
+  }
+
   async function handleDeleteJob(jobId: string, purgeSource: boolean) {
     const qs = purgeSource ? "delete_source=true&purge_all=true" : "delete_source=true&purge_all=false";
     const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}?${qs}`, { method: "DELETE" });
@@ -371,6 +391,8 @@ export function StudioShell({
                 jobId={activeJob.job_id}
                 clips={activeJob.rendered_clips}
                 onRerenderOne={handleRerenderOne}
+                onDeleteOne={handleDeleteRenderedClip}
+                onDeleteAll={handleDeleteAllRenderedClips}
               />
             )}
           </div>
