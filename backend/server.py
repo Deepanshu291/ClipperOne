@@ -60,6 +60,11 @@ mark_stale_jobs_interrupted()
 YT_CMD = [sys.executable, "-m", "yt_dlp"]
 END_RE = re.compile(r"[.?!।]$")
 TAG_RE = re.compile(r"<[^>]+>")
+NON_SPEECH_RE = re.compile(
+    r"\[[^\]]*\]|\(\s*(?:background\s+)?(?:music|sangeet|संगीत|म्यूज़िक|म्यूजिक|गाना|ध्वनि|वाद्यसंगीत|applause|laughter|cheering|sigh|silence|noise|inaudible|तालियाँ|हँसी)[^)]*\)|[♪♫♬]+",
+    re.I,
+)
+SOLO_MUSIC_RE = re.compile(r"^(?:music|sangeet|संगीत|म्यूज़िक|म्यूजिक|वाद्यसंगीत)$", re.I)
 VTT_TIME_RE = re.compile(
     r"(?:(\d+):)?(\d{2}):(\d{2})[.,](\d{3})\s*-->\s*(?:(\d+):)?(\d{2}):(\d{2})[.,](\d{3})"
 )
@@ -326,6 +331,15 @@ def download_or_reuse_source(
 # ---------------------------------------------------------------------------
 # Stage 1B: Extract Existing Transcript From Source
 # ---------------------------------------------------------------------------
+def _strip_non_speech(text: str) -> str:
+    """Remove [Music]/(संगीत)/♪ annotations and standalone 'संगीत'/'Music' hallucinations."""
+    cleaned = re.sub(r"\s+", " ", NON_SPEECH_RE.sub(" ", text)).strip()
+    bare = re.sub(r"[\s.,?!।\"'’\-:;()\[\]]+", "", cleaned)
+    if not bare or SOLO_MUSIC_RE.match(bare):
+        return ""
+    return cleaned
+
+
 def _parse_json3(path: Path) -> list[dict[str, Any]]:
     data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
     words: list[dict[str, Any]] = []
@@ -338,7 +352,7 @@ def _parse_json3(path: Path) -> list[dict[str, Any]]:
         ev_end = (t0_ms + dur_ms) / 1000.0
         cur_words: list[dict[str, Any]] = []
         for idx, seg in enumerate(segs):
-            raw = html.unescape(seg.get("utf8", "")).replace("\n", " ").strip()
+            raw = _strip_non_speech(TAG_RE.sub("", html.unescape(seg.get("utf8", "")).replace("\n", " ")))
             if not raw:
                 continue
             off_ms = seg.get("tOffsetMs") or 0
@@ -389,7 +403,7 @@ def _parse_vtt_or_srt(path: Path) -> list[dict[str, Any]]:
         while i < len(lines) and lines[i].strip():
             cue_lines.append(lines[i].strip())
             i += 1
-        text = TAG_RE.sub("", html.unescape(" ".join(cue_lines))).strip()
+        text = _strip_non_speech(TAG_RE.sub("", html.unescape(" ".join(cue_lines))))
         tokens = text.split()
         if not tokens or t1 <= t0:
             continue
@@ -403,23 +417,47 @@ def _parse_vtt_or_srt(path: Path) -> list[dict[str, Any]]:
     return words
 
 
+def _lang_matches(code: str, target: str) -> bool:
+    c = code.lower()
+    t = target.lower()
+    base = t.split("-")[0]
+    return c == t or c == base or c.startswith(f"{t}-") or c.startswith(f"{base}-")
+
+
 def _pick_sub_lang(meta: dict[str, Any], requested_lang: str) -> list[str]:
-    avail = list(dict.fromkeys([
-        *(meta.get("available_subtitles") or []),
-        *(meta.get("available_auto_captions") or []),
-    ]))
+    """Return ordered subtitle language codes matching the requested or spoken language (never arbitrary English)."""
+    manual = list(meta.get("available_subtitles") or [])
+    auto = list(meta.get("available_auto_captions") or [])
+
+    def find_in(pool: list[str], target: str) -> list[str]:
+        t = target.lower()
+        base = t.split("-")[0]
+        # Prefer exact match or -orig (original audio ASR track) before regional/translated variants
+        exact = [k for k in pool if k.lower() in (t, base, f"{t}-orig", f"{base}-orig")]
+        prefix = [k for k in pool if _lang_matches(k, target) and k not in exact]
+        # Put -orig first if present
+        exact.sort(key=lambda k: (0 if k.lower().endswith("-orig") else 1, k))
+        return exact + prefix
+
     if requested_lang not in ("", "auto", None):
-        matches = [k for k in avail if k == requested_lang or k.startswith(f"{requested_lang}-")]
-        if matches:
-            return matches[:2]
-    orig = meta.get("language")
-    prefs = [p for p in (orig, "en", "hi") if p]
-    picked: list[str] = []
-    for p in prefs:
-        for k in avail:
-            if k == p or k.startswith(f"{p}-"):
-                picked.append(k)
-    return list(dict.fromkeys(picked))[:3] or ["en", "hi"]
+        hits = find_in(manual, requested_lang) + [k for k in find_in(auto, requested_lang) if k not in manual]
+        return list(dict.fromkeys(hits))[:2]
+
+    orig = (meta.get("language") or "").strip()
+    if orig:
+        hits = find_in(manual, orig) + [k for k in find_in(auto, orig) if k not in manual]
+        if hits:
+            return list(dict.fromkeys(hits))[:2]
+
+    # If video language metadata is missing, check for a unique *-orig ASR track or unique manual sub
+    orig_tracks = [k for k in auto if k.lower().endswith("-orig")]
+    if len(orig_tracks) == 1:
+        base = orig_tracks[0][:-5]
+        return [orig_tracks[0]] + ([base] if base in auto or base in manual else [])
+    if len(manual) == 1:
+        return [manual[0]]
+
+    return []
 
 
 def extract_source_transcript(
@@ -431,41 +469,45 @@ def extract_source_transcript(
 ) -> Optional[tuple[list[dict[str, Any]], str, str]]:
     sub_dir = job_dir / "subs"
     sub_dir.mkdir(exist_ok=True)
+    for old in sub_dir.glob("sub.*"):
+        old.unlink()
 
     if is_url and meta.get("url"):
         langs = _pick_sub_lang(meta, lang)
-        sub_lang_arg = ",".join(langs)
-        manual = set(meta.get("available_subtitles") or [])
-        has_manual = any(l in manual for l in langs)
-
-        cmd = YT_CMD + [
-            "--skip-download",
-            "--write-subs",
-            "--write-auto-subs",
-            "--sub-langs", sub_lang_arg,
-            "--sub-format", "json3/vtt/srt/best",
-            "-o", str(sub_dir / "sub.%(ext)s"),
-            "--", meta["url"],
-        ]
-        _run(cmd)
-        sub_files = sorted(
-            sub_dir.glob("sub.*"),
-            key=lambda p: (0 if p.suffix == ".json3" else 1 if p.suffix == ".vtt" else 2),
-        )
-        for sf in sub_files:
-            words = _parse_json3(sf) if sf.suffix == ".json3" else _parse_vtt_or_srt(sf)
-            if len(words) >= 5:
-                parts = sf.name.split(".")
-                detected_lang = parts[1] if len(parts) >= 3 else (lang if lang != "auto" else (meta.get("language") or "und"))
-                source_kind = "source_subtitles" if has_manual else "source_auto_captions"
-                return words, detected_lang, source_kind
+        manual_set = set(meta.get("available_subtitles") or [])
+        for cand_lang in langs:
+            for old in sub_dir.glob("sub.*"):
+                old.unlink()
+            use_manual = cand_lang in manual_set
+            cmd = YT_CMD + [
+                "--skip-download",
+                "--write-subs" if use_manual else "--write-auto-subs",
+                "--sub-langs", cand_lang,
+                "--sub-format", "json3/vtt/srt/best",
+                "-o", str(sub_dir / "sub.%(ext)s"),
+                "--", meta["url"],
+            ]
+            _run(cmd)
+            sub_files = sorted(
+                sub_dir.glob("sub.*"),
+                key=lambda p: (0 if p.suffix == ".json3" else 1 if p.suffix == ".vtt" else 2),
+            )
+            for sf in sub_files:
+                words = _parse_json3(sf) if sf.suffix == ".json3" else _parse_vtt_or_srt(sf)
+                if len(words) >= 5:
+                    parts = sf.name.split(".")
+                    raw_lang = parts[1] if len(parts) >= 3 else cand_lang
+                    detected_lang = raw_lang[:-5] if raw_lang.lower().endswith("-orig") else raw_lang
+                    source_kind = "source_subtitles" if use_manual else "source_auto_captions"
+                    return words, detected_lang, source_kind
 
     sub_streams = meta.get("subtitle_streams") or []
     if sub_streams:
         chosen = sub_streams[0]
-        if lang not in ("", "auto", None):
+        target = lang if lang not in ("", "auto", None) else (meta.get("language") or "")
+        if target:
             for s in sub_streams:
-                if s.get("lang", "").startswith(lang):
+                if _lang_matches(s.get("lang", ""), target):
                     chosen = s
                     break
         srt_path = sub_dir / "embedded.srt"
@@ -545,8 +587,13 @@ def transcribe_whisper(
                 segs, info = m.transcribe(str(media_path), **kwargs)
                 words: list[dict[str, Any]] = []
                 for s in segs:
+                    if not _strip_non_speech(s.text):
+                        if progress_cb and duration > 0:
+                            pct = min(98, int(25 + 70 * (s.end / duration)))
+                            progress_cb(pct, f"Whisper ({dev}/{ctype}): {_hms(s.end)} / {_hms(duration)}")
+                        continue
                     for w in (s.words or []):
-                        wt = w.word.strip()
+                        wt = NON_SPEECH_RE.sub("", w.word).strip()
                         if wt:
                             words.append({"w": wt, "s": round(w.start, 3), "e": round(w.end, 3)})
                     if progress_cb and duration > 0:

@@ -24,6 +24,14 @@ CAPY = {"9:16": 0.68, "1:1": 0.76, "4:5": 0.72}
 END_RE = re.compile(r"[.?!।]$")
 SWEAR_RE = re.compile(r"^(f+u+c+k|s+h+i+t|b+i+t+c+h|c+u+n+t|d+i+c+k|p+u+s+s+y|a+s+s+h+o+l+e|n+[i1]+g{2,})", re.I)
 EMOJI_RE = re.compile(r"[\U0001F000-\U0001FFFF\u2600-\u27BF\uFE0F\u200D]")
+NON_SPEECH_RE = re.compile(
+    r"\[[^\]]*\]|\(\s*(?:background\s+)?(?:music|sangeet|संगीत|म्यूज़िक|म्यूजिक|गाना|ध्वनि|वाद्यसंगीत|applause|laughter|cheering|sigh|silence|noise|inaudible|तालियाँ|हँसी)[^)]*\)|[♪♫♬]+",
+    re.I,
+)
+SOLO_PAREN_MUSIC_RE = re.compile(
+    r"^\(\s*(?:background\s+)?(?:music|sangeet|संगीत|म्यूज़िक|म्यूजिक|गाना|ध्वनि|वाद्यसंगीत|applause|laughter|cheering|sigh|silence|noise|inaudible|तालियाँ|हँसी)",
+    re.I,
+)
 
 FB = "https://raw.githubusercontent.com/google/fonts/main/"
 FONTS = {
@@ -420,7 +428,29 @@ def render_clip(
             pass
 
     sub_script = (opts.get("subtitle_script") or plan_obj.get("subtitle_script") or "hinglish").lower()
-    raw = [w for w in (transcript_obj.get("words") or []) if t0 - 0.05 <= w["s"] < t1]
+    raw_slice = [w for w in (transcript_obj.get("words") or []) if t0 - 0.05 <= w["s"] < t1]
+    raw = []
+    in_bracket = False
+    in_paren = False
+    for r in raw_slice:
+        tok = r["w"]
+        if in_bracket:
+            if "]" in tok:
+                in_bracket = False
+            continue
+        if in_paren:
+            if ")" in tok:
+                in_paren = False
+            continue
+        if tok.startswith("[") and "]" not in tok:
+            in_bracket = True
+            continue
+        if SOLO_PAREN_MUSIC_RE.match(tok) and ")" not in tok:
+            in_paren = True
+            continue
+        cleaned_tok = NON_SPEECH_RE.sub("", tok).strip()
+        if cleaned_tok:
+            raw.append({**r, "w": cleaned_tok})
     has_deva = (sub_script != "hinglish") and any("\u0900" <= ch <= "\u097F" for r in raw for ch in r["w"])
     if has_deva:
         st.update(font="notodeva", wt=700, up=False)

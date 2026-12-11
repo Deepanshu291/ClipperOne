@@ -18,6 +18,7 @@ import type {
   LlmStatusInfo,
   PlanDocSchema,
   RenderRequestSchema,
+  RetranscribeValues,
 } from "@/lib/schemas";
 import type { z } from "zod";
 
@@ -150,6 +151,16 @@ export function StudioShell({
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({}),
+    });
+    await fetchAndPollJob(activeJob.job_id);
+  }
+
+  async function handleRetranscribe(opts: RetranscribeValues) {
+    if (!activeJob) return;
+    await fetch(`/api/jobs/${encodeURIComponent(activeJob.job_id)}/retry`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(opts),
     });
     await fetchAndPollJob(activeJob.job_id);
   }
@@ -331,7 +342,11 @@ export function StudioShell({
           <SourceSetupCard onJobStarted={handleJobStarted} />
         ) : (
           <div className="space-y-5">
-            <SourceStatusCard job={activeJob} onRetry={handleRetry} />
+            <SourceStatusCard
+              job={activeJob}
+              onRetry={handleRetry}
+              onRetranscribe={handleRetranscribe}
+            />
 
             {hasTranscript && (
               <ClipSettingsCard

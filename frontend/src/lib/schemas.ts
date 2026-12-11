@@ -42,6 +42,18 @@ export const SourceIntakeSchema = z.object({
 
 export type SourceIntakeValues = z.infer<typeof SourceIntakeSchema>;
 
+export const RetranscribeSchema = z.object({
+  lang: z.string().trim().min(1).default("auto"),
+  model: z.enum(WHISPER_MODELS).default("small"),
+  device: z.enum(WHISPER_DEVICES).default("auto"),
+  prefer_source_transcript: z.boolean().default(true),
+  force_whisper: z.boolean().default(false),
+  force_retranscribe: z.boolean().default(true),
+  force_redownload: z.boolean().default(false),
+});
+
+export type RetranscribeValues = z.infer<typeof RetranscribeSchema>;
+
 export const ClipSettingsSchema = z
   .object({
     n: z.coerce.number().int().min(1).max(30).default(10),
